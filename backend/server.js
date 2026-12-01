@@ -532,7 +532,11 @@ app.post(
  * Reject a certificate
  * POST /api/certificates/:id/reject
  */
-app.post('/api/certificates/:id/reject', async (req, res) => {
+app.post(
+  '/api/certificates/:id/reject',
+  requireAuth,
+  requireRole('verifier', 'admin'),
+  async (req, res) => {
   try {
     const { reason, rejectedBy } = req.body;
     if (!reason || !rejectedBy) {

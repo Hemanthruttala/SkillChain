@@ -1,24 +1,13 @@
-import React, { createContext, useState, useEffect } from 'react';
+
+import React, {
+  createContext,
+  useState,
+  useEffect
+} from 'react';
+
+import { supabase } from '../lib/supabase';
 
 export const AuthContext = createContext();
-
-// Create a simple database of registered users in localStorage
-const initializeUserDatabase = () => {
-  if (!localStorage.getItem('skillchain_users')) {
-    localStorage.setItem('skillchain_users', JSON.stringify({}));
-  }
-};
-
-const registerUserInDatabase = (email, fullName, role) => {
-  const users = JSON.parse(localStorage.getItem('skillchain_users') || '{}');
-  users[email.toLowerCase()] = { email, fullName, role };
-  localStorage.setItem('skillchain_users', JSON.stringify(users));
-};
-
-const getUserFromDatabase = (email) => {
-  const users = JSON.parse(localStorage.getItem('skillchain_users') || '{}');
-  return users[email.toLowerCase()];
-};
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -27,116 +16,210 @@ export const AuthProvider = ({ children }) => {
   const [wallet, setWallet] = useState(null);
   const [walletConnected, setWalletConnected] = useState(false);
 
-  // Verify MetaMask connection is still valid
+  // Get the user's profile and role from Supabase.
+  const loadUserProfile = async (authUser) => {
+    if (!authUser) {
+      return null;
+    }
+
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .eq('id', authUser.id)
+      .single();
+
+    if (error || !profile) {
+      console.error('Profile loading error:', error);
+      throw new Error('Your user profile could not be loaded. Please contact support.');
+    }
+
+    return {
+      id: profile.id,
+      email: profile.email,
+      fullName: profile.full_name,
+      role: profile.role
+    };
+  };
+
+  // Restore a valid MetaMask connection.
   const verifyMetaMaskConnection = async (storedWallet) => {
     try {
       if (!window.ethereum) {
-        // MetaMask not installed
         localStorage.removeItem('wallet');
         return false;
       }
 
-      // Try to get current accounts
       const accounts = await window.ethereum.request({
         method: 'eth_accounts'
       });
 
-      // Check if wallet is still connected
       if (!accounts || accounts.length === 0) {
-        // MetaMask is locked or disconnected
         localStorage.removeItem('wallet');
         return false;
       }
 
-      // Check if the stored wallet matches current account
-      if (accounts[0].toLowerCase() !== storedWallet.toLowerCase()) {
-        // User switched accounts in MetaMask
+      if (
+        accounts[0].toLowerCase() !== storedWallet.toLowerCase()
+      ) {
         localStorage.removeItem('wallet');
         return false;
       }
 
-      // Try to get chain ID - if this fails, MetaMask might be locked
-      try {
-        await window.ethereum.request({ method: 'eth_chainId' });
-        return true;
-      } catch (chainError) {
-        // Cannot get chain ID - MetaMask is likely locked
-        localStorage.removeItem('wallet');
-        return false;
-      }
+      await window.ethereum.request({
+        method: 'eth_chainId'
+      });
+
+      return true;
     } catch (error) {
-      console.warn('MetaMask connection verification failed:', error);
+      console.warn('MetaMask verification failed:', error);
       localStorage.removeItem('wallet');
       return false;
     }
   };
 
-  // Load auth from localStorage on mount
+  // Restore the Supabase session and MetaMask wallet.
   useEffect(() => {
+    let active = true;
+
     const initializeAuth = async () => {
-      initializeUserDatabase();
-      const storedToken = localStorage.getItem('authToken');
-      const storedUser = localStorage.getItem('user');
-      const storedWallet = localStorage.getItem('wallet');
+      try {
+        const {
+          data: { session },
+          error
+        } = await supabase.auth.getSession();
 
-      if (storedToken && storedUser) {
-        setToken(storedToken);
-        setUser(JSON.parse(storedUser));
-      }
+        if (error) {
+          throw error;
+        }
 
-      // Verify wallet connection is still valid before restoring it
-      if (storedWallet) {
-        const isValid = await verifyMetaMaskConnection(storedWallet);
-        if (isValid) {
-          setWallet(storedWallet);
-          setWalletConnected(true);
-        } else {
-          // Wallet is not connected - clear it
-          setWallet(null);
-          setWalletConnected(false);
+        if (session && active) {
+          setToken(session.access_token);
+
+          try {
+            const profile = await loadUserProfile(session.user);
+
+            if (active) {
+              setUser(profile);
+            }
+          } catch (profileError) {
+            console.error(profileError);
+            await supabase.auth.signOut();
+          }
+        }
+
+        const storedWallet = localStorage.getItem('wallet');
+
+        if (storedWallet && active) {
+          const isValid = await verifyMetaMaskConnection(storedWallet);
+
+          if (active) {
+            setWallet(isValid ? storedWallet : null);
+            setWalletConnected(isValid);
+          }
+        }
+      } catch (error) {
+        console.error('Authentication initialization error:', error);
+        if (active) {
+          setUser(null);
+          setToken(null);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
         }
       }
-      setLoading(false);
     };
 
     initializeAuth();
+
+    // Keep the app synchronized with Supabase login/logout events.
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+
+      setToken(session?.access_token || null);
+
+      if (!session) {
+        setUser(null);
+        return;
+      }
+
+      // Run profile lookup after the auth callback completes.
+      Promise.resolve().then(async () => {
+        try {
+          const profile = await loadUserProfile(session.user);
+
+          if (active) {
+            setUser(profile);
+          }
+        } catch (error) {
+          console.error('Profile synchronization error:', error);
+          if (active) {
+            setUser(null);
+          }
+        }
+      });
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
-  const login = (userData, authToken) => {
-    setUser(userData);
-    setToken(authToken);
-    localStorage.setItem('authToken', authToken);
-    localStorage.setItem('user', JSON.stringify(userData));
-    // Also register in database so role persists after logout
-    registerUserInDatabase(userData.email, userData.fullName, userData.role);
+  // Sign in using Supabase email and password.
+  const login = async (email, password) => {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password
+    });
+
+    if (error) {
+      throw error;
+    }
+
+    const profile = await loadUserProfile(data.user);
+
+    setUser(profile);
+    setToken(data.session.access_token);
+
+    return profile;
   };
 
-  const logout = () => {
+  // Sign out from Supabase.
+  const logout = async () => {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      throw error;
+    }
+
     setUser(null);
     setToken(null);
     setWallet(null);
     setWalletConnected(false);
-    localStorage.removeItem('authToken');
-    localStorage.removeItem('user');
+
     localStorage.removeItem('wallet');
-    // Keep user database - don't delete registered users
   };
 
+  // Connect an already-authorized MetaMask account.
   const connectWallet = async (address) => {
     try {
-      // Verify the wallet can be accessed (MetaMask is unlocked)
       if (!window.ethereum) {
         throw new Error('MetaMask not installed');
       }
 
-      // Try to get chain ID to verify MetaMask is unlocked
       try {
-        await window.ethereum.request({ method: 'eth_chainId' });
+        await window.ethereum.request({
+          method: 'eth_chainId'
+        });
       } catch (error) {
-        throw new Error('MetaMask is locked. Please unlock it to continue.');
+        throw new Error(
+          'MetaMask is locked. Please unlock it to continue.'
+        );
       }
 
-      // Verify the address is currently connected
       const accounts = await window.ethereum.request({
         method: 'eth_accounts'
       });
@@ -145,24 +228,29 @@ export const AuthProvider = ({ children }) => {
         throw new Error('No MetaMask account connected');
       }
 
-      if (accounts[0].toLowerCase() !== address.toLowerCase()) {
-        throw new Error('Connected account does not match. Please select the correct account in MetaMask.');
+      if (
+        accounts[0].toLowerCase() !== address.toLowerCase()
+      ) {
+        throw new Error(
+          'Connected account does not match. Please select the correct account in MetaMask.'
+        );
       }
 
-      // Connection is valid - store it
       setWallet(address);
       setWalletConnected(true);
       localStorage.setItem('wallet', address);
     } catch (error) {
       console.error('Wallet connection error:', error);
-      // Don't set connected state if verification fails
+
       setWallet(null);
       setWalletConnected(false);
       localStorage.removeItem('wallet');
+
       throw error;
     }
   };
 
+  // Disconnect the wallet without signing out of SkillChain.
   const disconnectWallet = () => {
     setWallet(null);
     setWalletConnected(false);
@@ -180,8 +268,7 @@ export const AuthProvider = ({ children }) => {
         login,
         logout,
         connectWallet,
-        disconnectWallet,
-        getUserFromDatabase
+        disconnectWallet
       }}
     >
       {children}
@@ -191,8 +278,12 @@ export const AuthProvider = ({ children }) => {
 
 export const useAuth = () => {
   const context = React.useContext(AuthContext);
+
   if (!context) {
-    throw new Error('useAuth must be used within AuthProvider');
+    throw new Error(
+      'useAuth must be used within AuthProvider'
+    );
   }
+
   return context;
 };

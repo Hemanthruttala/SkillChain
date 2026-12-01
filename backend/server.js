@@ -8,6 +8,7 @@ import axios from 'axios';
 import * as pdfAnalysis from './services/pdfAnalysis.js';
 import * as certDB from './services/certificateDatabase.js';
 import supabase from './config/supabase.js';
+import { requireAuth, requireRole } from './middleware/auth.js';
 
 dotenv.config();
 

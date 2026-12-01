@@ -399,7 +399,11 @@ app.get(
  * Delete a certificate
  * DELETE /api/certificates/:id
  */
-app.delete('/api/certificates/:id', async (req, res) => {
+app.delete(
+  '/api/certificates/:id',
+  requireAuth,
+  requireRole('admin'),
+  async (req, res) => {
   try {
     const cert = await certDB.deleteCertificate(req.params.id);
     if (!cert) {

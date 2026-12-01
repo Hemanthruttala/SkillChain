@@ -453,7 +453,11 @@ app.get('/api/certificates/:id', async (req, res) => {
  * Approve a certificate and award SkillCoins
  * POST /api/certificates/:id/approve
  */
-app.post('/api/certificates/:id/approve', async (req, res) => {
+app.post(
+  '/api/certificates/:id/approve',
+  requireAuth,
+  requireRole('verifier', 'admin'),
+  async (req, res) => {
   try {
     const { approvedBy, studentWallet } = req.body;
     if (!approvedBy) {

@@ -375,7 +375,11 @@ app.get('/api/certificates/history/:studentEmail', async (req, res) => {
  * Get pending certificates for verifier review
  * GET /api/certificates/pending
  */
-app.get('/api/certificates/pending', async (req, res) => {
+app.get(
+  '/api/certificates/pending',
+  requireAuth,
+  requireRole('verifier', 'admin'),
+  async (req, res) => {
   try {
     const pending = await certDB.getPendingCertificates();
     res.json({

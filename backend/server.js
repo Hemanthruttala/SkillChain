@@ -538,8 +538,9 @@ app.post(
   requireRole('verifier', 'admin'),
   async (req, res) => {
   try {
-    const { reason, rejectedBy } = req.body;
-    if (!reason || !rejectedBy) {
+    const { reason } = req.body;
+    const rejectedBy = req.user.email;
+    if (!reason) {
       return res.status(400).json({
         success: false,
         error: 'reason and rejectedBy are required',

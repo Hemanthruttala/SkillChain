@@ -431,13 +431,25 @@ app.delete(
  * Get certificate details by ID
  * GET /api/certificates/:id
  */
-app.get('/api/certificates/:id', async (req, res) => {
+app.get(
+  '/api/certificates/:id',
+  requireAuth,
+  async (req, res) => {
   try {
     const cert = await certDB.getCertificateById(req.params.id);
     if (!cert) {
       return res.status(404).json({
         success: false,
         error: 'Certificate not found',
+      });
+    }
+    const isOwner = cert.studentEmail === req.user.email;
+    const isVerifierOrAdmin = ['verifier', 'admin'].includes(req.user.role);
+
+    if (!isOwner && !isVerifierOrAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'You are not allowed to view this certificate',
       });
     }
     res.json({

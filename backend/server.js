@@ -7,6 +7,7 @@ import FormData from 'form-data';
 import axios from 'axios';
 import * as pdfAnalysis from './services/pdfAnalysis.js';
 import * as certDB from './services/certificateDatabase.js';
+import supabase from './config/supabase.js';
 
 dotenv.config();
 
@@ -97,6 +98,33 @@ app.use(express.json());
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Backend server is running' });
 });
+app.get('/api/supabase-test', async (req, res) => {
+  try {
+    const { error } = await supabase
+      .from('profiles')
+      .select('id')
+      .limit(1);
+
+    if (error) {
+      console.error(error);
+      return res.status(500).json({
+        success: false,
+        message: 'Supabase connection failed'
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Supabase connection successful'
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Unexpected error'
+    });
+  }
+});
+
 
 // Certificate hash check endpoint
 app.get('/api/certificate/check-hash', async (req, res) => {

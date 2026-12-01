@@ -1,304 +1,408 @@
+
 /**
  * Certificate Database Service
- * Persists certificate analysis to a simple JSON-based store
- * In production, replace with a real database (PostgreSQL, MongoDB, etc.)
+ * Supabase PostgreSQL storage
  */
 
-import fs from 'fs/promises';
-import path from 'path';
+import supabase from '../config/supabase.js';
 
-const DATA_DIR = './data';
-const CERTIFICATES_FILE = path.join(DATA_DIR, 'certificates.json');
+// Convert Supabase database columns into the existing frontend format.
+const mapCertificate = (row) => {
+  if (!row) return null;
 
-// Ensure data directory exists
-const ensureDataDir = async () => {
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-  } catch (err) {
-    console.error('Failed to create data directory:', err);
-  }
-};
-
-// Load all certificates from storage
-export const loadCertificates = async () => {
-  try {
-    await ensureDataDir();
-    const data = await fs.readFile(CERTIFICATES_FILE, 'utf8');
-    return JSON.parse(data);
-  } catch (err) {
-    if (err.code === 'ENOENT') {
-      return [];
-    }
-    console.error('Failed to load certificates:', err);
-    return [];
-  }
-};
-
-// Save certificates to storage
-export const saveCertificates = async (certificates) => {
-  try {
-    await ensureDataDir();
-    await fs.writeFile(
-      CERTIFICATES_FILE,
-      JSON.stringify(certificates, null, 2),
-      'utf8'
-    );
-  } catch (err) {
-    console.error('Failed to save certificates:', err);
-    throw err;
-  }
-};
-
-// Internal helper for loading
-const _loadCertificates = loadCertificates;
-
-/**
- * Store a certificate analysis with wallet address
- */
-export const storeCertificate = async (analysis, studentEmail, ipfsCid, status = 'pending', studentWallet = null) => {
-  const certificates = await loadCertificates();
-  
-  // Determine achievement type from metadata
-  const achievementType = extractAchievementType(analysis.metadata);
-  
-  const record = {
-    id: `cert_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-    studentEmail,
-    studentWallet, // NEW: Store the wallet address linked to this certificate
-    achievementType, // NEW: Store the achievement type detected from certificate
-    fileName: analysis.fileName,
-    fileSize: analysis.fileSize,
-    binaryHash: analysis.binaryHash,
-    textFingerprint: analysis.textFingerprint,
-    metadata: analysis.metadata,
-    metadataSource: 'pdf_extraction', // Track source: 'pdf_extraction', 'manual_entry', 'verified_issuer'
-    metadataConfidence: calculateMetadataConfidence(analysis.metadata), // 0-100: how confident is the extraction
-    extractedText: analysis.extractedText,
-    ipfsCid,
-    status, // 'pending', 'reviewing', 'approved', 'rejected'
-    uploadedAt: analysis.timestamp,
-    approvedAt: null,
-    rejectedAt: null,
-    approvedBy: null,
-    rejectionReason: null,
+  return {
+    id: row.id,
+    userId: row.user_id,
+    studentEmail: row.student?.email || null,
+    studentWallet: row.student_wallet,
+    achievementType: row.achievement_type,
+    fileName: row.file_name,
+    fileSize: row.file_size,
+    binaryHash: row.binary_hash,
+    textFingerprint: row.text_fingerprint,
+    metadata: row.metadata || {},
+    metadataSource: row.metadata_source,
+    metadataConfidence: row.metadata_confidence,
+    extractedText: row.extracted_text,
+    ipfsCid: row.ipfs_cid,
+    status: row.status,
+    uploadedAt: row.uploaded_at,
+    approvedAt: row.approved_at,
+    rejectedAt: row.rejected_at,
+    approvedBy: row.approver?.email || null,
+    rejectionReason: row.rejection_reason,
+    txHash: row.tx_hash
   };
-  
-  certificates.push(record);
-  await saveCertificates(certificates);
-  
-  return record;
+};
+
+// Include the student email and approving verifier email.
+const CERTIFICATE_SELECT = `
+  *,
+  student:profiles!certificates_user_id_fkey(email),
+  approver:profiles!certificates_approved_by_fkey(email)
+`;
+
+// Find a student's Supabase profile UUID.
+const getProfileId = async (email) => {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id')
+    .eq('email', email)
+    .single();
+
+  if (error || !data) {
+    throw new Error('Student profile not found');
+  }
+
+  return data.id;
 };
 
 /**
- * Extract achievement type from certificate metadata
- * Maps certificate names/issuers to achievement types
+ * Load all certificates.
+ */
+export const loadCertificates = async () => {
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .order('uploaded_at', { ascending: false });
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
+};
+
+/**
+ * Store a certificate analysis.
+ */
+export const storeCertificate = async (
+  analysis,
+  studentEmail,
+  ipfsCid,
+  status = 'pending',
+  studentWallet = null
+) => {
+  const userId = await getProfileId(studentEmail);
+
+  const achievementType = extractAchievementType(
+    analysis.metadata
+  );
+
+  const record = {
+    user_id: userId,
+    student_wallet: studentWallet,
+    achievement_type: achievementType,
+    file_name: analysis.fileName,
+    file_size: analysis.fileSize,
+    binary_hash: analysis.binaryHash,
+    text_fingerprint: analysis.textFingerprint,
+    metadata: analysis.metadata || {},
+    metadata_source: 'pdf_extraction',
+    metadata_confidence: calculateMetadataConfidence(
+      analysis.metadata
+    ),
+    extracted_text: analysis.extractedText,
+    ipfs_cid: ipfsCid,
+    status,
+    uploaded_at: analysis.timestamp || new Date().toISOString()
+  };
+
+  const { data, error } = await supabase
+    .from('certificates')
+    .insert(record)
+    .select(CERTIFICATE_SELECT)
+    .single();
+
+  if (error) throw error;
+
+  return mapCertificate(data);
+};
+
+/**
+ * Extract achievement type.
  */
 const extractAchievementType = (metadata) => {
   if (!metadata) return 'CERTIFICATE';
-  
-  const certName = (metadata.certificateName || '').toLowerCase();
-  const issuer = (metadata.issuer || '').toLowerCase();
+
+  const certName = (
+    metadata.certificateName || ''
+  ).toLowerCase();
+
+  const issuer = (
+    metadata.issuer || ''
+  ).toLowerCase();
+
   const combined = `${certName} ${issuer}`;
-  
-  // Check for HACKATHON
-  if (combined.includes('hackathon') || combined.includes('hack-a-thon')) {
+
+  if (combined.includes('hackathon') ||
+      combined.includes('hack-a-thon')) {
     return 'HACKATHON';
   }
-  
-  // Check for AWS
-  if (combined.includes('aws') || issuer.includes('amazon')) {
+
+  if (combined.includes('aws') ||
+      issuer.includes('amazon')) {
     return 'AWS_CERT';
   }
-  
-  // Check for INTERNSHIP
-  if (combined.includes('internship') || combined.includes('intern')) {
+
+  if (combined.includes('internship') ||
+      combined.includes('intern')) {
     return 'INTERNSHIP';
   }
-  
-  // Check for GCP
-  if (combined.includes('google cloud') || combined.includes('gcp')) {
+
+  if (combined.includes('google cloud') ||
+      combined.includes('gcp')) {
     return 'GCP_CERT';
   }
-  
-  // Check for Azure
-  if (combined.includes('azure') || combined.includes('microsoft')) {
+
+  if (combined.includes('azure') ||
+      combined.includes('microsoft')) {
     return 'AZURE_CERT';
   }
-  
-  // Default to generic CERTIFICATE
+
   return 'CERTIFICATE';
 };
 
 /**
- * Calculate metadata confidence based on how many fields were successfully extracted
+ * Calculate metadata confidence.
  */
 const calculateMetadataConfidence = (metadata) => {
   if (!metadata) return 0;
-  
-  const fields = ['issuer', 'certificateName', 'recipientName', 'awardDate', 'certificateID', 'qualification'];
-  const extractedCount = fields.filter(field => metadata[field] && metadata[field] !== 'Not detected').length;
-  
-  // Confidence = percentage of fields successfully extracted
-  return Math.round((extractedCount / fields.length) * 100);
+
+  const fields = [
+    'issuer',
+    'certificateName',
+    'recipientName',
+    'awardDate',
+    'certificateID',
+    'qualification'
+  ];
+
+  const extractedCount = fields.filter(
+    field =>
+      metadata[field] &&
+      metadata[field] !== 'Not detected'
+  ).length;
+
+  return Math.round(
+    (extractedCount / fields.length) * 100
+  );
 };
 
 /**
- * Get certificate by ID
+ * Get certificate by ID.
  */
 export const getCertificateById = async (id) => {
-  const certificates = await loadCertificates();
-  return certificates.find(c => c.id === id);
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  return mapCertificate(data);
 };
 
 /**
- * Get all certificates uploaded by a student (sorted by upload date, newest first)
+ * Get certificates belonging to a student.
  */
 export const getCertificatesByStudent = async (studentEmail) => {
-  const certificates = await loadCertificates();
-  return certificates
-    .filter(c => c.studentEmail === studentEmail)
-    .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
+  const userId = await getProfileId(studentEmail);
+
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('user_id', userId)
+    .order('uploaded_at', { ascending: false });
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
 };
 
 /**
- * Find potential duplicates by binary hash
+ * Find certificates by binary hash.
  */
 export const findByBinaryHash = async (binaryHash) => {
-  const certificates = await loadCertificates();
-  return certificates.filter(c => c.binaryHash === binaryHash);
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('binary_hash', binaryHash);
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
 };
 
 /**
- * Find potential duplicates by text fingerprint
+ * Find certificates by text fingerprint.
  */
 export const findByTextFingerprint = async (textFingerprint) => {
-  const certificates = await loadCertificates();
-  return certificates.filter(c => c.textFingerprint === textFingerprint);
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('text_fingerprint', textFingerprint);
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
 };
 
 /**
- * Find similar certificates by metadata
+ * Find similar certificates by metadata.
  */
-export const findSimilarByMetadata = async (metadata, similarityThreshold = 70) => {
+export const findSimilarByMetadata = async (
+  metadata,
+  similarityThreshold = 70
+) => {
   const certificates = await loadCertificates();
   const similar = [];
-  
+
   certificates.forEach(cert => {
-    const certMeta = cert.metadata;
+    const certMeta = cert.metadata || {};
     let matches = 0;
     let totalFields = 0;
-    
-    const fields = ['issuer', 'certificateName', 'recipientName', 'awardDate'];
-    
+
+    const fields = [
+      'issuer',
+      'certificateName',
+      'recipientName',
+      'awardDate'
+    ];
+
     fields.forEach(field => {
-      if (certMeta[field] || metadata[field]) {
+      if (certMeta[field] || metadata?.[field]) {
         totalFields++;
+
         if (
           certMeta[field] &&
-          metadata[field] &&
-          String(certMeta[field]).toLowerCase() === String(metadata[field]).toLowerCase()
+          metadata?.[field] &&
+          String(certMeta[field]).toLowerCase() ===
+          String(metadata[field]).toLowerCase()
         ) {
           matches++;
         }
       }
     });
-    
-    const similarity = totalFields > 0 ? Math.round((matches / totalFields) * 100) : 0;
-    
+
+    const similarity = totalFields > 0
+      ? Math.round((matches / totalFields) * 100)
+      : 0;
+
     if (similarity >= similarityThreshold) {
       similar.push({
         certificate: cert,
-        similarity,
+        similarity
       });
     }
   });
-  
-  return similar.sort((a, b) => b.similarity - a.similarity);
+
+  return similar.sort(
+    (a, b) => b.similarity - a.similarity
+  );
 };
 
 /**
- * Get all pending certificates for review
+ * Get pending certificates.
  */
 export const getPendingCertificates = async () => {
-  const certificates = await loadCertificates();
-  return certificates.filter(c => c.status === 'pending');
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('status', 'pending')
+    .order('uploaded_at', { ascending: false });
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
 };
 
 /**
- * Approve a certificate
+ * Approve a certificate.
  */
 export const approveCertificate = async (id, approvedBy) => {
-  const certificates = await loadCertificates();
-  const cert = certificates.find(c => c.id === id);
-  
-  if (!cert) {
-    throw new Error('Certificate not found');
-  }
-  
-  cert.status = 'approved';
-  cert.approvedAt = new Date().toISOString();
-  cert.approvedBy = approvedBy;
-  
-  await saveCertificates(certificates);
-  return cert;
+  const verifierId = await getProfileId(approvedBy);
+
+  const { data, error } = await supabase
+    .from('certificates')
+    .update({
+      status: 'approved',
+      approved_at: new Date().toISOString(),
+      approved_by: verifierId
+    })
+    .eq('id', id)
+    .select(CERTIFICATE_SELECT)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  return mapCertificate(data);
 };
 
 /**
- * Reject a certificate
+ * Reject a certificate.
  */
-export const rejectCertificate = async (id, reason, rejectedBy) => {
-  const certificates = await loadCertificates();
-  const cert = certificates.find(c => c.id === id);
-  
-  if (!cert) {
-    throw new Error('Certificate not found');
-  }
-  
-  cert.status = 'rejected';
-  cert.rejectedAt = new Date().toISOString();
-  cert.rejectionReason = reason;
-  cert.approvedBy = rejectedBy;
-  
-  await saveCertificates(certificates);
-  return cert;
+export const rejectCertificate = async (
+  id,
+  reason,
+  rejectedBy
+) => {
+  const { data, error } = await supabase
+    .from('certificates')
+    .update({
+      status: 'rejected',
+      rejected_at: new Date().toISOString(),
+      rejection_reason: reason
+    })
+    .eq('id', id)
+    .select(CERTIFICATE_SELECT)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  return mapCertificate(data);
 };
 
 /**
- * Get approved certificates
+ * Get approved certificates.
  */
 export const getApprovedCertificates = async () => {
-  const certificates = await loadCertificates();
-  return certificates.filter(c => c.status === 'approved');
+  const { data, error } = await supabase
+    .from('certificates')
+    .select(CERTIFICATE_SELECT)
+    .eq('status', 'approved');
+
+  if (error) throw error;
+
+  return (data || []).map(mapCertificate);
 };
 
 /**
- * Check if certificate hash exists
+ * Check whether a binary hash exists.
  */
 export const certificateHashExists = async (binaryHash) => {
-  const certs = await findByBinaryHash(binaryHash);
-  return certs.length > 0;
+  const certificates = await findByBinaryHash(binaryHash);
+
+  return certificates.length > 0;
 };
 
 /**
- * Delete a certificate by ID
+ * Delete a certificate.
  */
 export const deleteCertificate = async (id) => {
-  const certificates = await loadCertificates();
-  const index = certificates.findIndex(c => c.id === id);
-  
-  if (index === -1) {
-    throw new Error('Certificate not found');
-  }
-  
-  const deletedCert = certificates[index];
-  certificates.splice(index, 1);
-  
-  await saveCertificates(certificates);
-  return deletedCert;
+  const { data, error } = await supabase
+    .from('certificates')
+    .delete()
+    .eq('id', id)
+    .select(CERTIFICATE_SELECT)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  return mapCertificate(data);
 };
 
 /**
- * Get all certificates (for admin view)
+ * Get all certificates for admin view.
  */
 export const getAllCertificates = async () => {
   return await loadCertificates();

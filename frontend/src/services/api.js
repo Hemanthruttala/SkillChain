@@ -45,69 +45,30 @@ apiClient.interceptors.response.use(
 );
 
 
-// Auth endpoints
+
+ // Auth endpoints
 export const authAPI = {
   register: async (email, password, fullName, role = 'student') => {
-    try {
-      return await apiClient.post('/auth/register', { email, password, fullName, role });
-    } catch (error) {
-      // Return mock success for demo with the selected role
-      return { data: { success: true, user: { email, fullName, role }, token: 'demo-token' } };
-    }
+    throw new Error(
+      'Registration is handled directly by Supabase. Use the Register page.'
+    );
   },
-  
-  login: async (email, password) => {
-    try {
-      return await apiClient.post('/auth/login', { email, password });
-    } catch (error) {
-      // Mock login - check user database for registered user
-      const users = JSON.parse(localStorage.getItem('skillchain_users') || '{}');
-      const userKey = email.toLowerCase();
-      
-      if (users[userKey]) {
-        const user = users[userKey];
-        // Return user with their registered role
-        return { data: { success: true, user: { email: user.email, fullName: user.fullName, role: user.role }, token: 'demo-token' } };
-      }
-      
-      // If not in database, return student role as fallback
-      return { data: { success: true, user: { email, fullName: email.split('@')[0], role: 'student' }, token: 'demo-token' } };
-    }
-  },
-  
-  logout: () => apiClient.post('/auth/logout'),
-  getProfile: () => apiClient.get('/auth/profile'),
-  updateProfile: (data) => apiClient.put('/auth/profile', data)
-};
 
-// Achievement endpoints
-export const achievementAPI = {
-  submitAchievement: async (data) => {
-    try {
-      return await apiClient.post('/achievements/submit', data);
-    } catch (error) {
-      return { data: { success: true } };
-    }
+  login: async (email, password) => {
+    throw new Error(
+      'Login is handled directly by Supabase. Use the Login page.'
+    );
   },
-  
-  getMyAchievements: async () => {
-    try {
-      return await apiClient.get('/achievements/mine');
-    } catch (error) {
-      return { data: { success: true, achievements: [] } };
-    }
+
+  logout: async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+    return { data: { success: true } };
   },
-  
-  getAllAchievements: async () => {
-    try {
-      return await apiClient.get('/achievements');
-    } catch (error) {
-      return { data: { success: true, achievements: [] } };
-    }
-  },
-  
-  getAchievementById: (id) => apiClient.get(`/achievements/${id}`),
-  updateAchievement: (id, data) => apiClient.put(`/achievements/${id}`, data)
+
+  getProfile: () => apiClient.get('/auth/profile'),
+
+  updateProfile: (data) => apiClient.put('/auth/profile', data)
 };
 
 // Verifier endpoints
